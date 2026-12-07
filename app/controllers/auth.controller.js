@@ -4,6 +4,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const nodemailer = require("nodemailer");
+const EmailOTP = require("../models/EmailOTP");
 
 /* =====================================
    JWT TOKEN
@@ -29,7 +30,6 @@ const createToken = (user) => {
    EMAIL OTP CONFIGURATION
 ===================================== */
 
-const otpStore = new Map();
 
 const OTP_EXPIRY = 5 * 60 * 1000;
 const OTP_RESEND_DELAY = 60 * 1000;
@@ -161,6 +161,7 @@ const userResponse = (user) => ({
    POST /api/auth/send-otp
 ===================================== */
 
+
 exports.sendOTP = async (req, res) => {
   try {
     const email = normalizeEmail(req.body.email);
@@ -203,12 +204,12 @@ exports.sendOTP = async (req, res) => {
       });
     }
 
-    const previousOTP = otpStore.get(email);
+    const previousOTP = await EmailOTP.findOne({ email });
 
     if (
       previousOTP &&
       previousOTP.purpose === purpose &&
-      Date.now() - previousOTP.createdAt < OTP_RESEND_DELAY
+      Date.now() - previousOTP.createdAt.getTime() < OTP_RESEND_DELAY
     ) {
       return res.status(429).json({
         success: false,
@@ -220,13 +221,23 @@ exports.sendOTP = async (req, res) => {
 
     await sendOTPEmail(email, otp, purpose);
 
-    otpStore.set(email, {
-      hash: hashOTP(otp, email),
-      purpose,
-      createdAt: Date.now(),
-      expiresAt: Date.now() + OTP_EXPIRY,
-      attempts: 0,
-    });
+    await EmailOTP.findOneAndUpdate(
+      { email },
+      {
+        $set: {
+          hash: hashOTP(otp, email),
+          purpose,
+          createdAt: new Date(),
+          expiresAt: new Date(Date.now() + OTP_EXPIRY),
+          attempts: 0,
+        },
+      },
+      {
+        upsert: true,
+        new: true,
+        setDefaultsOnInsert: true,
+      }
+    );
 
     console.log(`Email OTP sent successfully to ${email}`);
 
@@ -236,7 +247,7 @@ exports.sendOTP = async (req, res) => {
       expiresIn: 300,
     });
   } catch (error) {
-    console.error("Send Email OTP Error:", error.message);
+    console.error("Send Email OTP Error:", error);
 
     return res.status(500).json({
       success: false,
@@ -249,6 +260,7 @@ exports.sendOTP = async (req, res) => {
    VERIFY EMAIL OTP
    POST /api/auth/verify-otp
 ===================================== */
+
 
 exports.verifyOTP = async (req, res) => {
   try {
@@ -263,7 +275,7 @@ exports.verifyOTP = async (req, res) => {
       });
     }
 
-    const record = otpStore.get(email);
+    const record = await EmailOTP.findOne({ email });
 
     if (!record) {
       return res.status(400).json({
@@ -272,8 +284,8 @@ exports.verifyOTP = async (req, res) => {
       });
     }
 
-    if (Date.now() > record.expiresAt) {
-      otpStore.delete(email);
+    if (Date.now() > record.expiresAt.getTime()) {
+      await EmailOTP.deleteOne({ email });
 
       return res.status(400).json({
         success: false,
@@ -282,7 +294,7 @@ exports.verifyOTP = async (req, res) => {
     }
 
     if (record.attempts >= OTP_MAX_ATTEMPTS) {
-      otpStore.delete(email);
+      await EmailOTP.deleteOne({ email });
 
       return res.status(429).json({
         success: false,
@@ -299,9 +311,10 @@ exports.verifyOTP = async (req, res) => {
 
     if (!isMatch) {
       record.attempts += 1;
+      await record.save();
 
       if (record.attempts >= OTP_MAX_ATTEMPTS) {
-        otpStore.delete(email);
+        await EmailOTP.deleteOne({ email });
       }
 
       return res.status(400).json({
@@ -325,7 +338,7 @@ exports.verifyOTP = async (req, res) => {
       }
 
       if (user) {
-        otpStore.delete(email);
+        await EmailOTP.deleteOne({ email });
 
         return res.status(409).json({
           success: false,
@@ -342,7 +355,7 @@ exports.verifyOTP = async (req, res) => {
       });
     } else {
       if (!user) {
-        otpStore.delete(email);
+        await EmailOTP.deleteOne({ email });
 
         return res.status(404).json({
           success: false,
@@ -351,7 +364,7 @@ exports.verifyOTP = async (req, res) => {
       }
 
       if (user.status !== "Active") {
-        otpStore.delete(email);
+        await EmailOTP.deleteOne({ email });
 
         return res.status(403).json({
           success: false,
@@ -363,7 +376,7 @@ exports.verifyOTP = async (req, res) => {
     user.lastLogin = new Date();
     await user.save();
 
-    otpStore.delete(email);
+    await EmailOTP.deleteOne({ email });
 
     const token = createToken(user);
 
@@ -377,7 +390,7 @@ exports.verifyOTP = async (req, res) => {
       user: userResponse(user),
     });
   } catch (error) {
-    console.error("Verify Email OTP Error:", error.message);
+    console.error("Verify Email OTP Error:", error);
 
     return res.status(500).json({
       success: false,
@@ -385,6 +398,7 @@ exports.verifyOTP = async (req, res) => {
     });
   }
 };
+
 
 /* =====================================
    EMAIL/PASSWORD REGISTER
