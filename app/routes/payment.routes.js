@@ -1,0 +1,68 @@
+
+const express = require("express");
+const router = express.Router();
+
+const paymentSettingController = require("../controllers/paymentSetting.controller");
+const manualPaymentController = require("../controllers/manualPayment.controller");
+
+const {
+  verifyToken,
+  verifyAdmin,
+} = require("../middleware/auth.middleware");
+
+const upload = require("../middleware/upload.middleware");
+
+/* PUBLIC QR DETAILS */
+router.get(
+  "/wallet/qr-details",
+  paymentSettingController.getPublicPaymentSetting
+);
+
+/* USER MANUAL QR PAYMENT */
+router.post(
+  "/wallet/manual-order",
+  verifyToken,
+  upload.single("screenshot"),
+  manualPaymentController.createManualOrder
+);
+
+/* USER PAYMENT HISTORY */
+router.get(
+  "/wallet/my-orders",
+  verifyToken,
+  manualPaymentController.getMyManualOrders
+);
+
+/* ADMIN: ALL MANUAL PAYMENT REQUESTS */
+router.get(
+  "/admin/manual-orders",
+  verifyToken,
+  verifyAdmin,
+  manualPaymentController.getManualOrders
+);
+
+/* ADMIN: APPROVE PAYMENT */
+router.post(
+  "/admin/manual-orders/:id/approve",
+  verifyToken,
+  verifyAdmin,
+  manualPaymentController.approveManualOrder
+);
+
+/* ADMIN: REJECT PAYMENT */
+router.post(
+  "/admin/manual-orders/:id/reject",
+  verifyToken,
+  verifyAdmin,
+  manualPaymentController.rejectManualOrder
+);
+
+/* DISABLE DEMO PAYMENT */
+router.post("/wallet/demo-add", (req, res) => {
+  return res.status(410).json({
+    success: false,
+    message: "Demo wallet payment is disabled",
+  });
+});
+
+module.exports = router;

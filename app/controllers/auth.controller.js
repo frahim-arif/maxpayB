@@ -1,0 +1,617 @@
+
+const User = require("../models/User");
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
+const crypto = require("crypto");
+const nodemailer = require("nodemailer");
+
+/* =====================================
+   JWT TOKEN
+===================================== */
+
+const createToken = (user) => {
+  if (!process.env.JWT_SECRET || process.env.JWT_SECRET === "YOUR_STRONG_SECRET") {
+    throw new Error("Please configure a strong JWT_SECRET in .env");
+  }
+
+  return jwt.sign(
+    {
+      id: user._id.toString(),
+      email: user.email || "",
+      role: user.role,
+    },
+    process.env.JWT_SECRET,
+    { expiresIn: "7d" }
+  );
+};
+
+/* =====================================
+   EMAIL OTP CONFIGURATION
+===================================== */
+
+const otpStore = new Map();
+
+const OTP_EXPIRY = 5 * 60 * 1000;
+const OTP_RESEND_DELAY = 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+
+const normalizeEmail = (email) => {
+  const value = String(email || "").trim().toLowerCase();
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+    return null;
+  }
+
+  return value;
+};
+
+const hashOTP = (otp, email) => {
+  if (!process.env.JWT_SECRET) {
+    throw new Error("JWT_SECRET is missing");
+  }
+
+  return crypto
+    .createHmac("sha256", process.env.JWT_SECRET)
+    .update(`${email}:${otp}`)
+    .digest("hex");
+};
+
+/* =====================================
+   GMAIL SMTP TRANSPORTER
+===================================== */
+
+
+const sendOTPEmail = async (email, otp, purpose) => {
+  const emailUser = (process.env.EMAIL_USER || "").trim();
+  const emailPassword = (process.env.EMAIL_APP_PASSWORD || "").replace(/\s/g, "");
+
+  if (!emailUser || !emailPassword) {
+    throw new Error("Email SMTP credentials are missing");
+  }
+
+  const transporter = nodemailer.createTransport({
+    host: "smtp.gmail.com",
+    port: 465,
+    secure: true,
+
+    // Force IPv4
+    family: 4,
+
+    auth: {
+      user: emailUser,
+      pass: emailPassword,
+    },
+
+    connectionTimeout: 60000,
+    greetingTimeout: 30000,
+    socketTimeout: 60000,
+
+    tls: {
+      minVersion: "TLSv1.2",
+    },
+  });
+
+  try {
+    console.log("Checking Gmail SMTP connection...");
+
+    await transporter.verify();
+
+    console.log("Gmail SMTP connection successful");
+
+    const action =
+      purpose === "register"
+        ? "complete your registration"
+        : "login";
+
+    const info = await transporter.sendMail({
+      from: {
+        name: "MaxPay",
+        address: emailUser,
+      },
+      to: email,
+      subject: "Your MaxPay OTP Verification Code",
+
+      text: `Your MaxPay OTP is ${otp}. It is valid for 5 minutes. Do not share this OTP with anyone.`,
+
+      html: `
+        <div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:25px;border:1px solid #e5e7eb;border-radius:12px;">
+          <h2 style="color:#2563eb;">MaxPay</h2>
+          <h3>Email Verification</h3>
+          <p>Use the following OTP to ${action}.</p>
+
+          <div style="font-size:32px;font-weight:bold;letter-spacing:8px;background:#eff6ff;color:#1d4ed8;padding:18px;text-align:center;border-radius:10px;">
+            ${otp}
+          </div>
+
+          <p>This OTP expires in <b>5 minutes</b>.</p>
+          <p style="color:#64748b;font-size:12px;">
+            Never share your OTP with anyone.
+          </p>
+        </div>
+      `,
+    });
+
+    console.log("MaxPay OTP email accepted:", info.messageId);
+
+    return true;
+  } catch (error) {
+    console.error("Gmail SMTP Error:", error.code || "", error.message);
+    throw error;
+  } finally {
+    transporter.close();
+  }
+};
+
+
+/* =====================================
+   USER RESPONSE
+===================================== */
+
+const userResponse = (user) => ({
+  id: user._id,
+  name: user.name,
+  email: user.email || "",
+  mobile: user.mobile || "",
+  role: user.role,
+  wallet: user.wallet,
+});
+
+/* =====================================
+   SEND EMAIL OTP
+   POST /api/auth/send-otp
+===================================== */
+
+exports.sendOTP = async (req, res) => {
+  try {
+    const email = normalizeEmail(req.body.email);
+    const purpose = req.body.purpose || "login";
+
+    if (!email) {
+      return res.status(400).json({
+        success: false,
+        message: "Enter a valid email address",
+      });
+    }
+
+    if (!["login", "register"].includes(purpose)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid OTP purpose",
+      });
+    }
+
+    const existingUser = await User.findOne({ email });
+
+    if (purpose === "register" && existingUser) {
+      return res.status(409).json({
+        success: false,
+        message: "Email already registered. Please login.",
+      });
+    }
+
+    if (purpose === "login" && !existingUser) {
+      return res.status(404).json({
+        success: false,
+        message: "Account not found. Please register first.",
+      });
+    }
+
+    if (existingUser && existingUser.status !== "Active") {
+      return res.status(403).json({
+        success: false,
+        message: "Your account is blocked",
+      });
+    }
+
+    const previousOTP = otpStore.get(email);
+
+    if (
+      previousOTP &&
+      previousOTP.purpose === purpose &&
+      Date.now() - previousOTP.createdAt < OTP_RESEND_DELAY
+    ) {
+      return res.status(429).json({
+        success: false,
+        message: "Please wait 60 seconds before requesting another OTP",
+      });
+    }
+
+    const otp = crypto.randomInt(100000, 1000000).toString();
+
+    await sendOTPEmail(email, otp, purpose);
+
+    otpStore.set(email, {
+      hash: hashOTP(otp, email),
+      purpose,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + OTP_EXPIRY,
+      attempts: 0,
+    });
+
+    console.log(`Email OTP sent successfully to ${email}`);
+
+    return res.status(200).json({
+      success: true,
+      message: "OTP sent successfully to your email",
+      expiresIn: 300,
+    });
+  } catch (error) {
+    console.error("Send Email OTP Error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to send OTP email. Check email configuration.",
+    });
+  }
+};
+
+/* =====================================
+   VERIFY EMAIL OTP
+   POST /api/auth/verify-otp
+===================================== */
+
+exports.verifyOTP = async (req, res) => {
+  try {
+    const email = normalizeEmail(req.body.email);
+    const otp = String(req.body.otp || "").trim();
+    const name = String(req.body.name || "").trim();
+
+    if (!email || !/^\d{6}$/.test(otp)) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid email and 6-digit OTP are required",
+      });
+    }
+
+    const record = otpStore.get(email);
+
+    if (!record) {
+      return res.status(400).json({
+        success: false,
+        message: "OTP not found. Please request a new OTP.",
+      });
+    }
+
+    if (Date.now() > record.expiresAt) {
+      otpStore.delete(email);
+
+      return res.status(400).json({
+        success: false,
+        message: "OTP expired. Please request a new OTP.",
+      });
+    }
+
+    if (record.attempts >= OTP_MAX_ATTEMPTS) {
+      otpStore.delete(email);
+
+      return res.status(429).json({
+        success: false,
+        message: "Too many incorrect attempts. Request a new OTP.",
+      });
+    }
+
+    const submittedHash = hashOTP(otp, email);
+
+    const isMatch = crypto.timingSafeEqual(
+      Buffer.from(record.hash, "hex"),
+      Buffer.from(submittedHash, "hex")
+    );
+
+    if (!isMatch) {
+      record.attempts += 1;
+
+      if (record.attempts >= OTP_MAX_ATTEMPTS) {
+        otpStore.delete(email);
+      }
+
+      return res.status(400).json({
+        success: false,
+        message: "Incorrect OTP",
+        attemptsRemaining: Math.max(
+          0,
+          OTP_MAX_ATTEMPTS - record.attempts
+        ),
+      });
+    }
+
+    let user = await User.findOne({ email });
+
+    if (record.purpose === "register") {
+      if (!name || name.length < 2) {
+        return res.status(400).json({
+          success: false,
+          message: "Please enter your full name",
+        });
+      }
+
+      if (user) {
+        otpStore.delete(email);
+
+        return res.status(409).json({
+          success: false,
+          message: "Email already registered. Please login.",
+        });
+      }
+
+      user = await User.create({
+        name,
+        email,
+        mobile: "",
+        role: "user",
+        status: "Active",
+      });
+    } else {
+      if (!user) {
+        otpStore.delete(email);
+
+        return res.status(404).json({
+          success: false,
+          message: "Account not found. Please register first.",
+        });
+      }
+
+      if (user.status !== "Active") {
+        otpStore.delete(email);
+
+        return res.status(403).json({
+          success: false,
+          message: "Your account is blocked",
+        });
+      }
+    }
+
+    user.lastLogin = new Date();
+    await user.save();
+
+    otpStore.delete(email);
+
+    const token = createToken(user);
+
+    return res.status(200).json({
+      success: true,
+      message:
+        record.purpose === "register"
+          ? "Registration successful"
+          : "Login successful",
+      token,
+      user: userResponse(user),
+    });
+  } catch (error) {
+    console.error("Verify Email OTP Error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "OTP verification failed",
+    });
+  }
+};
+
+/* =====================================
+   EMAIL/PASSWORD REGISTER
+===================================== */
+
+exports.register = async (req, res) => {
+  try {
+    const { name, email, mobile, password } = req.body;
+
+    if (!name || !email || !password) {
+      return res.status(400).json({
+        success: false,
+        message: "Name, email and password are required",
+      });
+    }
+
+    if (password.length < 8) {
+      return res.status(400).json({
+        success: false,
+        message: "Password must be at least 8 characters",
+      });
+    }
+
+    const normalizedEmail = normalizeEmail(email);
+
+    if (!normalizedEmail) {
+      return res.status(400).json({
+        success: false,
+        message: "Enter a valid email address",
+      });
+    }
+
+    const existingUser = await User.findOne({
+      email: normalizedEmail,
+    });
+
+    if (existingUser) {
+      return res.status(409).json({
+        success: false,
+        message: "Email already registered",
+      });
+    }
+
+    const normalizedMobile = mobile
+      ? String(mobile).replace(/\D/g, "")
+      : "";
+
+    if (normalizedMobile && !/^[6-9]\d{9}$/.test(normalizedMobile)) {
+      return res.status(400).json({
+        success: false,
+        message: "Enter a valid 10-digit mobile number",
+      });
+    }
+
+    if (normalizedMobile) {
+      const mobileExists = await User.findOne({
+        mobile: normalizedMobile,
+      });
+
+      if (mobileExists) {
+        return res.status(409).json({
+          success: false,
+          message: "Mobile number already registered",
+        });
+      }
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 12);
+
+    const user = await User.create({
+      name: name.trim(),
+      email: normalizedEmail,
+      mobile: normalizedMobile,
+      password: hashedPassword,
+      role: "user",
+      status: "Active",
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Registration successful",
+      user: userResponse(user),
+    });
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: "Account already exists",
+      });
+    }
+
+    console.error("Register Error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Registration failed",
+    });
+  }
+};
+
+/* =====================================
+   EMAIL/PASSWORD LOGIN
+===================================== */
+
+exports.login = async (req, res) => {
+  try {
+    const { email, password } = req.body;
+
+    if (!email || !password) {
+      return res.status(400).json({
+        success: false,
+        message: "Email and password are required",
+      });
+    }
+
+    const normalizedEmail = normalizeEmail(email);
+
+    if (!normalizedEmail) {
+      return res.status(400).json({
+        success: false,
+        message: "Enter a valid email address",
+      });
+    }
+
+    const user = await User.findOne({
+      email: normalizedEmail,
+    });
+
+    if (!user || !user.password) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid email or password",
+      });
+    }
+
+    if (user.status !== "Active") {
+      return res.status(403).json({
+        success: false,
+        message: "Your account is blocked",
+      });
+    }
+
+    const isMatch = await bcrypt.compare(password, user.password);
+
+    if (!isMatch) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid email or password",
+      });
+    }
+
+    const token = createToken(user);
+
+    user.lastLogin = new Date();
+    await user.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Login successful",
+      token,
+      user: userResponse(user),
+    });
+  } catch (error) {
+    console.error("Login Error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Login failed",
+    });
+  }
+};
+
+/* =====================================
+   RESET PASSWORD
+===================================== */
+
+exports.resetPassword = async (req, res) => {
+  try {
+    const { email, newPassword } = req.body;
+
+    if (!email || !newPassword) {
+      return res.status(400).json({
+        success: false,
+        message: "Email and new password are required",
+      });
+    }
+
+    if (newPassword.length < 8) {
+      return res.status(400).json({
+        success: false,
+        message: "Password must be at least 8 characters",
+      });
+    }
+
+    const normalizedEmail = normalizeEmail(email);
+
+    if (!normalizedEmail) {
+      return res.status(400).json({
+        success: false,
+        message: "Enter a valid email address",
+      });
+    }
+
+    const user = await User.findOne({
+      email: normalizedEmail,
+    });
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found",
+      });
+    }
+
+    user.password = await bcrypt.hash(newPassword, 12);
+    await user.save();
+
+    return res.json({
+      success: true,
+      message: "Password updated successfully",
+    });
+  } catch (error) {
+    console.error("Reset Password Error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Password reset failed",
+    });
+  }
+};
