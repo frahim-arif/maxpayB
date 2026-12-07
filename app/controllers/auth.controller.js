@@ -3,7 +3,6 @@ const User = require("../models/User");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
-const nodemailer = require("nodemailer");
 const EmailOTP = require("../models/EmailOTP");
 
 /* =====================================
@@ -11,7 +10,10 @@ const EmailOTP = require("../models/EmailOTP");
 ===================================== */
 
 const createToken = (user) => {
-  if (!process.env.JWT_SECRET || process.env.JWT_SECRET === "YOUR_STRONG_SECRET") {
+  if (
+    !process.env.JWT_SECRET ||
+    process.env.JWT_SECRET === "YOUR_STRONG_SECRET"
+  ) {
     throw new Error("Please configure a strong JWT_SECRET in .env");
   }
 
@@ -29,7 +31,6 @@ const createToken = (user) => {
 /* =====================================
    EMAIL OTP CONFIGURATION
 ===================================== */
-
 
 const OTP_EXPIRY = 5 * 60 * 1000;
 const OTP_RESEND_DELAY = 60 * 1000;
@@ -57,91 +58,80 @@ const hashOTP = (otp, email) => {
 };
 
 /* =====================================
-   GMAIL SMTP TRANSPORTER
+   RESEND EMAIL API
 ===================================== */
 
-
 const sendOTPEmail = async (email, otp, purpose) => {
-  const emailUser = (process.env.EMAIL_USER || "").trim();
-  const emailPassword = (process.env.EMAIL_APP_PASSWORD || "").replace(/\s/g, "");
+  const apiKey = (process.env.RESEND_API_KEY || "").trim();
+  const fromEmail = (process.env.RESEND_FROM_EMAIL || "").trim();
 
-  if (!emailUser || !emailPassword) {
-    throw new Error("Email SMTP credentials are missing");
+  if (!apiKey) {
+    throw new Error("RESEND_API_KEY is missing");
   }
 
-  const transporter = nodemailer.createTransport({
-    host: "smtp.gmail.com",
-    port: 465,
-    secure: true,
+  if (!fromEmail) {
+    throw new Error("RESEND_FROM_EMAIL is missing");
+  }
 
-    // Force IPv4
-    family: 4,
-
-    auth: {
-      user: emailUser,
-      pass: emailPassword,
-    },
-
-    connectionTimeout: 60000,
-    greetingTimeout: 30000,
-    socketTimeout: 60000,
-
-    tls: {
-      minVersion: "TLSv1.2",
-    },
-  });
+  const action =
+    purpose === "register"
+      ? "complete your registration"
+      : "login";
 
   try {
-    console.log("Checking Gmail SMTP connection...");
+    console.log("Sending MaxPay OTP through Resend API...");
 
-    await transporter.verify();
-
-    console.log("Gmail SMTP connection successful");
-
-    const action =
-      purpose === "register"
-        ? "complete your registration"
-        : "login";
-
-    const info = await transporter.sendMail({
-      from: {
-        name: "MaxPay",
-        address: emailUser,
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
       },
-      to: email,
-      subject: "Your MaxPay OTP Verification Code",
+      body: JSON.stringify({
+        from: `MaxPay <${fromEmail}>`,
+        to: [email],
+        subject: "Your MaxPay OTP Verification Code",
 
-      text: `Your MaxPay OTP is ${otp}. It is valid for 5 minutes. Do not share this OTP with anyone.`,
+        text: `Your MaxPay OTP is ${otp}. It is valid for 5 minutes. Do not share this OTP with anyone.`,
 
-      html: `
-        <div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:25px;border:1px solid #e5e7eb;border-radius:12px;">
-          <h2 style="color:#2563eb;">MaxPay</h2>
-          <h3>Email Verification</h3>
-          <p>Use the following OTP to ${action}.</p>
+        html: `
+          <div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:25px;border:1px solid #e5e7eb;border-radius:12px;">
+            <h2 style="color:#2563eb;">MaxPay</h2>
+            <h3>Email Verification</h3>
+            <p>Use the following OTP to ${action}.</p>
 
-          <div style="font-size:32px;font-weight:bold;letter-spacing:8px;background:#eff6ff;color:#1d4ed8;padding:18px;text-align:center;border-radius:10px;">
-            ${otp}
+            <div style="font-size:32px;font-weight:bold;letter-spacing:8px;background:#eff6ff;color:#1d4ed8;padding:18px;text-align:center;border-radius:10px;">
+              ${otp}
+            </div>
+
+            <p>This OTP expires in <b>5 minutes</b>.</p>
+
+            <p style="color:#64748b;font-size:12px;">
+              Never share your OTP with anyone.
+            </p>
           </div>
-
-          <p>This OTP expires in <b>5 minutes</b>.</p>
-          <p style="color:#64748b;font-size:12px;">
-            Never share your OTP with anyone.
-          </p>
-        </div>
-      `,
+        `,
+      }),
     });
 
-    console.log("MaxPay OTP email accepted:", info.messageId);
+    const result = await response.json();
+
+    if (!response.ok) {
+      console.error("Resend API Error:", result);
+
+      throw new Error(
+        result.message || `Resend API failed: ${response.status}`
+      );
+    }
+
+    console.log("MaxPay OTP email accepted by Resend:", result.id);
 
     return true;
   } catch (error) {
-    console.error("Gmail SMTP Error:", error.code || "", error.message);
+    console.error("Resend Email Error:", error.message);
     throw error;
-  } finally {
-    transporter.close();
   }
 };
-
 
 /* =====================================
    USER RESPONSE
@@ -160,7 +150,6 @@ const userResponse = (user) => ({
    SEND EMAIL OTP
    POST /api/auth/send-otp
 ===================================== */
-
 
 exports.sendOTP = async (req, res) => {
   try {
@@ -219,6 +208,7 @@ exports.sendOTP = async (req, res) => {
 
     const otp = crypto.randomInt(100000, 1000000).toString();
 
+    // Send email first. Save OTP only after Resend accepts the request.
     await sendOTPEmail(email, otp, purpose);
 
     await EmailOTP.findOneAndUpdate(
@@ -247,7 +237,7 @@ exports.sendOTP = async (req, res) => {
       expiresIn: 300,
     });
   } catch (error) {
-    console.error("Send Email OTP Error:", error);
+    console.error("Send Email OTP Error:", error.message);
 
     return res.status(500).json({
       success: false,
@@ -260,7 +250,6 @@ exports.sendOTP = async (req, res) => {
    VERIFY EMAIL OTP
    POST /api/auth/verify-otp
 ===================================== */
-
 
 exports.verifyOTP = async (req, res) => {
   try {
@@ -304,10 +293,12 @@ exports.verifyOTP = async (req, res) => {
 
     const submittedHash = hashOTP(otp, email);
 
-    const isMatch = crypto.timingSafeEqual(
-      Buffer.from(record.hash, "hex"),
-      Buffer.from(submittedHash, "hex")
-    );
+    const storedHashBuffer = Buffer.from(record.hash, "hex");
+    const submittedHashBuffer = Buffer.from(submittedHash, "hex");
+
+    const isMatch =
+      storedHashBuffer.length === submittedHashBuffer.length &&
+      crypto.timingSafeEqual(storedHashBuffer, submittedHashBuffer);
 
     if (!isMatch) {
       record.attempts += 1;
@@ -390,7 +381,7 @@ exports.verifyOTP = async (req, res) => {
       user: userResponse(user),
     });
   } catch (error) {
-    console.error("Verify Email OTP Error:", error);
+    console.error("Verify Email OTP Error:", error.message);
 
     return res.status(500).json({
       success: false,
@@ -398,7 +389,6 @@ exports.verifyOTP = async (req, res) => {
     });
   }
 };
-
 
 /* =====================================
    EMAIL/PASSWORD REGISTER
