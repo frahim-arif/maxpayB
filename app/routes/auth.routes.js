@@ -4,11 +4,11 @@ const router = express.Router();
 
 const authController = require("../controllers/auth.controller");
 
-// Existing email OTP routes
+// Email OTP routes
 router.post("/send-otp", authController.sendOTP);
 router.post("/verify-otp", authController.verifyOTP);
 
-// Mobile + Password authentication
+// Mobile + Password routes
 router.post("/register", authController.register);
 router.post("/login", authController.login);
 

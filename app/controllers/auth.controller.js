@@ -14,7 +14,7 @@ const createToken = (user) => {
     !process.env.JWT_SECRET ||
     process.env.JWT_SECRET === "YOUR_STRONG_SECRET"
   ) {
-    throw new Error("Please configure a strong JWT_SECRET in .env");
+    throw new Error("Please configure a strong JWT_SECRET");
   }
 
   return jwt.sign(
@@ -36,6 +36,7 @@ const normalizeMobile = (mobile) => {
 
 const normalizeEmail = (email) => {
   const value = String(email || "").trim().toLowerCase();
+
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
     ? value
     : null;
@@ -67,7 +68,7 @@ const hashOTP = (otp, email) => {
 };
 
 /* =====================================
-   EXISTING EMAIL OTP SERVICE
+   SEND EMAIL OTP
 ===================================== */
 
 const sendOTPEmail = async (email, otp, purpose) => {
@@ -239,6 +240,7 @@ exports.verifyOTP = async (req, res) => {
 
     if (Date.now() > record.expiresAt.getTime()) {
       await EmailOTP.deleteOne({ email });
+
       return res.status(400).json({
         success: false,
         message: "OTP expired. Request a new OTP.",
@@ -247,6 +249,7 @@ exports.verifyOTP = async (req, res) => {
 
     if (record.attempts >= OTP_MAX_ATTEMPTS) {
       await EmailOTP.deleteOne({ email });
+
       return res.status(429).json({
         success: false,
         message: "Too many attempts. Request a new OTP.",
@@ -268,7 +271,10 @@ exports.verifyOTP = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Incorrect OTP",
-        attemptsRemaining: Math.max(0, OTP_MAX_ATTEMPTS - record.attempts),
+        attemptsRemaining: Math.max(
+          0,
+          OTP_MAX_ATTEMPTS - record.attempts
+        ),
       });
     }
 
@@ -284,6 +290,7 @@ exports.verifyOTP = async (req, res) => {
 
       if (user) {
         await EmailOTP.deleteOne({ email });
+
         return res.status(409).json({
           success: false,
           message: "Email already registered",
@@ -299,6 +306,7 @@ exports.verifyOTP = async (req, res) => {
     } else {
       if (!user) {
         await EmailOTP.deleteOne({ email });
+
         return res.status(404).json({
           success: false,
           message: "Account not found",
@@ -307,6 +315,7 @@ exports.verifyOTP = async (req, res) => {
 
       if (user.status !== "Active") {
         await EmailOTP.deleteOne({ email });
+
         return res.status(403).json({
           success: false,
           message: "Your account is blocked",
@@ -316,6 +325,7 @@ exports.verifyOTP = async (req, res) => {
 
     user.lastLogin = new Date();
     await user.save();
+
     await EmailOTP.deleteOne({ email });
 
     const token = createToken(user);
@@ -338,7 +348,6 @@ exports.verifyOTP = async (req, res) => {
 
 /* =====================================
    MOBILE + PASSWORD REGISTER
-   POST /api/auth/register
 ===================================== */
 
 exports.register = async (req, res) => {
@@ -368,93 +377,6 @@ exports.register = async (req, res) => {
       });
     }
 
-    const existingUser = await User.findOne({ mobile });
-
-    if (existingUser) {
-      return res.status(409).json({
-        success: false,
-        message: existingUser.password
-          ? "Mobile number already registered. Please login."
-          : "An account already exists with this mobile number. Contact admin to set your password securely.",
-      });
-    }
-
-    const hashedPassword = await bcrypt.hash(password, 12);
-
-    const user = await User.create({
-      name,
-      mobile,
-      password: hashedPassword,
-      role: "user",
-      status: "Active",
-      isMobileVerified: false,
-    });
-
-    user.lastLogin = new Date();
-    await user.save();
-
-    const token = createToken(user);
-
-    return res.status(201).json({
-      success: true,
-      message: "Registration successful",
-      token,
-      user: userResponse(user),
-    });
-  } catch (error) {
-    if (error.code === 11000) {
-      return res.status(409).json({
-        success: false,
-        message: "Account already exists",
-      });
-    }
-
-    console.error("Mobile Register Error:", error.message);
-
-    return res.status(500).json({
-      success: false,
-      message: "Registration failed",
-    });
-  }
-};
-
-
-/* =====================================
-   MOBILE + PASSWORD REGISTER
-   POST /api/auth/register
-===================================== */
-
-exports.register = async (req, res) => {
-  try {
-    const name = String(req.body.name || "").trim();
-    const mobile = normalizeMobile(req.body.mobile);
-    const password = String(req.body.password || "");
-
-    // Validate name
-    if (name.length < 2) {
-      return res.status(400).json({
-        success: false,
-        message: "Enter your full name",
-      });
-    }
-
-    // Validate mobile
-    if (!mobile) {
-      return res.status(400).json({
-        success: false,
-        message: "Enter a valid 10-digit Indian mobile number",
-      });
-    }
-
-    // Validate password
-    if (password.length < 8) {
-      return res.status(400).json({
-        success: false,
-        message: "Password must be at least 8 characters",
-      });
-    }
-
-    // Check existing mobile account
     const existingUser = await User.findOne({ mobile }).lean();
 
     if (existingUser) {
@@ -466,10 +388,8 @@ exports.register = async (req, res) => {
       });
     }
 
-    // Hash password
     const hashedPassword = await bcrypt.hash(password, 12);
 
-    // Create account
     const user = await User.create({
       name,
       mobile,
@@ -480,7 +400,6 @@ exports.register = async (req, res) => {
       lastLogin: new Date(),
     });
 
-    // Generate token
     const token = createToken(user);
 
     return res.status(201).json({
@@ -489,7 +408,6 @@ exports.register = async (req, res) => {
       token,
       user: userResponse(user),
     });
-
   } catch (error) {
     console.error("Mobile Register Error:", {
       code: error.code,
@@ -498,7 +416,6 @@ exports.register = async (req, res) => {
       message: error.message,
     });
 
-    // MongoDB duplicate key error
     if (error.code === 11000) {
       const duplicateField = Object.keys(
         error.keyPattern || {}
@@ -522,6 +439,68 @@ exports.register = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Registration failed. Please try again.",
+    });
+  }
+};
+
+/* =====================================
+   MOBILE + PASSWORD LOGIN
+===================================== */
+
+exports.login = async (req, res) => {
+  try {
+    const mobile = normalizeMobile(req.body.mobile);
+    const password = String(req.body.password || "");
+
+    if (!mobile || !password) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid mobile number and password are required",
+      });
+    }
+
+    const user = await User.findOne({ mobile });
+
+    if (!user || !user.password) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid mobile number or password",
+      });
+    }
+
+    if (user.status !== "Active") {
+      return res.status(403).json({
+        success: false,
+        message: "Your account is blocked. Contact admin.",
+      });
+    }
+
+    const isMatch = await bcrypt.compare(password, user.password);
+
+    if (!isMatch) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid mobile number or password",
+      });
+    }
+
+    user.lastLogin = new Date();
+    await user.save();
+
+    const token = createToken(user);
+
+    return res.status(200).json({
+      success: true,
+      message: "Login successful",
+      token,
+      user: userResponse(user),
+    });
+  } catch (error) {
+    console.error("Mobile Login Error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Login failed",
     });
   }
 };
