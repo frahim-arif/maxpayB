@@ -418,65 +418,110 @@ exports.register = async (req, res) => {
   }
 };
 
+
 /* =====================================
-   MOBILE + PASSWORD LOGIN
-   POST /api/auth/login
+   MOBILE + PASSWORD REGISTER
+   POST /api/auth/register
 ===================================== */
 
-exports.login = async (req, res) => {
+exports.register = async (req, res) => {
   try {
+    const name = String(req.body.name || "").trim();
     const mobile = normalizeMobile(req.body.mobile);
     const password = String(req.body.password || "");
 
-    if (!mobile || !password) {
+    // Validate name
+    if (name.length < 2) {
       return res.status(400).json({
         success: false,
-        message: "Valid mobile number and password are required",
+        message: "Enter your full name",
       });
     }
 
-    const user = await User.findOne({ mobile });
-
-    if (!user || !user.password) {
-      return res.status(401).json({
+    // Validate mobile
+    if (!mobile) {
+      return res.status(400).json({
         success: false,
-        message: "Invalid mobile number or password",
+        message: "Enter a valid 10-digit Indian mobile number",
       });
     }
 
-    if (user.status !== "Active") {
-      return res.status(403).json({
+    // Validate password
+    if (password.length < 8) {
+      return res.status(400).json({
         success: false,
-        message: "Your account is blocked. Contact admin.",
+        message: "Password must be at least 8 characters",
       });
     }
 
-    const isMatch = await bcrypt.compare(password, user.password);
+    // Check existing mobile account
+    const existingUser = await User.findOne({ mobile }).lean();
 
-    if (!isMatch) {
-      return res.status(401).json({
+    if (existingUser) {
+      return res.status(409).json({
         success: false,
-        message: "Invalid mobile number or password",
+        message: existingUser.password
+          ? "Mobile number already registered. Please login."
+          : "An account already exists with this mobile number. Contact admin.",
       });
     }
 
-    user.lastLogin = new Date();
-    await user.save();
+    // Hash password
+    const hashedPassword = await bcrypt.hash(password, 12);
 
+    // Create account
+    const user = await User.create({
+      name,
+      mobile,
+      password: hashedPassword,
+      role: "user",
+      status: "Active",
+      isMobileVerified: false,
+      lastLogin: new Date(),
+    });
+
+    // Generate token
     const token = createToken(user);
 
-    return res.status(200).json({
+    return res.status(201).json({
       success: true,
-      message: "Login successful",
+      message: "Registration successful",
       token,
       user: userResponse(user),
     });
+
   } catch (error) {
-    console.error("Mobile Login Error:", error.message);
+    console.error("Mobile Register Error:", {
+      code: error.code,
+      keyPattern: error.keyPattern,
+      keyValue: error.keyValue,
+      message: error.message,
+    });
+
+    // MongoDB duplicate key error
+    if (error.code === 11000) {
+      const duplicateField = Object.keys(
+        error.keyPattern || {}
+      )[0];
+
+      let message = "Account already exists.";
+
+      if (duplicateField === "mobile") {
+        message = "Mobile number already registered. Please login.";
+      } else if (duplicateField === "email") {
+        message = "Email already registered.";
+      }
+
+      return res.status(409).json({
+        success: false,
+        message,
+        duplicateField: duplicateField || "unknown",
+      });
+    }
 
     return res.status(500).json({
       success: false,
-      message: "Login failed",
+      message: "Registration failed. Please try again.",
     });
   }
 };
