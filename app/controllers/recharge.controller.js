@@ -355,3 +355,79 @@ exports.getAllRecharges = async (req, res) => {
     });
   }
 };
+
+/* LOGGED-IN USER: MY COMMISSION */
+exports.getMyCommission = async (req, res) => {
+  try {
+    const userId = req.user?.id;
+
+    if (!userId || !mongoose.isValidObjectId(userId)) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid user authentication",
+      });
+    }
+
+    // Start of today (server local time)
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    const summary = await WalletTransaction.aggregate([
+      {
+        $match: {
+          userId: new mongoose.Types.ObjectId(userId),
+          type: "Commission",
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          totalCommission: { $sum: "$amount" },
+          todayCommission: {
+            $sum: {
+              $cond: [
+                { $gte: ["$createdAt", today] },
+                "$amount",
+                0,
+              ],
+            },
+          },
+          totalTransactions: { $sum: 1 },
+        },
+      },
+    ]);
+
+    const history = await WalletTransaction.find({
+      userId,
+      type: "Commission",
+    })
+      .select("service amount remark referenceId createdAt")
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean();
+
+    const data = summary[0] || {
+      totalCommission: 0,
+      todayCommission: 0,
+      totalTransactions: 0,
+    };
+
+    return res.status(200).json({
+      success: true,
+      summary: {
+        totalCommission: roundMoney(data.totalCommission),
+        todayCommission: roundMoney(data.todayCommission),
+        totalTransactions: data.totalTransactions,
+      },
+      history,
+    });
+  } catch (error) {
+    console.error("My Commission Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch commission history",
+    });
+  }
+};
+
