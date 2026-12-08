@@ -13,8 +13,7 @@ const UserSchema = new mongoose.Schema(
       type: String,
       trim: true,
       lowercase: true,
-      unique: true,
-      sparse: true,
+      default: undefined,
     },
 
     mobile: {
