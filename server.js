@@ -46,6 +46,7 @@ const userRoutes = require("./app/routes/user.routes");
 const paymentRoutes = require("./app/routes/payment.routes");
 const commissionRoutes = require("./app/routes/commission.routes");
 const ownerEarningRoutes = require("./app/routes/ownerEarning.routes");
+const withdrawalRoutes = require("./app/routes/withdrawal.routes");
 
 /* Register Routes */
 server.use("/api/transactions", transactionRoutes);
@@ -60,6 +61,7 @@ server.use("/api/user", userRoutes);
 server.use("/api/payment", paymentRoutes);
 server.use("/api/commission", commissionRoutes);
 server.use("/api/owner-earning", ownerEarningRoutes);
+server.use("/api/withdrawal", withdrawalRoutes);
 
 /* Protected Route */
 server.get("/api/profile", verifyToken, (req, res) => {
