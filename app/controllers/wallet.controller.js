@@ -341,3 +341,225 @@ exports.getWalletBalance = async (req, res) => {
     });
   }
 };
+
+
+
+/* ======================================
+   VERIFY TRANSFER RECEIVER
+====================================== */
+
+exports.verifyTransferReceiver = async (req, res) => {
+  try {
+    const mobile = String(req.body.mobile || "").trim();
+
+    if (!/^\d{10}$/.test(mobile)) {
+      return res.status(400).json({
+        success: false,
+        message: "Enter a valid 10-digit mobile number",
+      });
+    }
+
+    const sender = await User.findById(req.user.id).select("status");
+
+    if (!sender || sender.status !== "Active") {
+      return res.status(403).json({
+        success: false,
+        message: "Your account is not active",
+      });
+    }
+
+    const receiver = await User.findOne({
+      mobile,
+      role: "user",
+      status: "Active",
+    }).select("name mobile");
+
+    if (!receiver) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found or account is inactive",
+      });
+    }
+
+    if (String(receiver._id) === String(req.user.id)) {
+      return res.status(400).json({
+        success: false,
+        message: "You cannot transfer money to yourself",
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: "Receiver verified successfully",
+      receiver: {
+        id: receiver._id,
+        name: receiver.name,
+        mobile: receiver.mobile,
+      },
+    });
+  } catch (error) {
+    console.error("Verify Transfer Receiver Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to verify receiver",
+    });
+  }
+};
+
+
+/* ======================================
+   USER WALLET MONEY TRANSFER
+====================================== */
+
+exports.transferWalletMoney = async (req, res) => {
+  let session;
+
+  try {
+    const mobile = String(req.body.mobile || "").trim();
+    const amount = Number(req.body.amount);
+
+    if (!/^\d{10}$/.test(mobile) || !validateAmount(amount)) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid mobile number and amount required",
+      });
+    }
+
+    session = await mongoose.startSession();
+
+    let result;
+
+    const transferId = new mongoose.Types.ObjectId();
+
+    await session.withTransaction(async () => {
+      const sender = await User.findById(req.user.id).session(session);
+
+      if (!sender || sender.status !== "Active") {
+        throw new Error("SENDER_NOT_ACTIVE");
+      }
+
+      const receiver = await User.findOne({
+        mobile,
+        role: "user",
+        status: "Active",
+      }).session(session);
+
+      if (!receiver) {
+        throw new Error("RECEIVER_NOT_FOUND");
+      }
+
+      if (String(sender._id) === String(receiver._id)) {
+        throw new Error("SELF_TRANSFER");
+      }
+
+      const senderBalanceBefore = Number(sender.wallet || 0);
+      const receiverBalanceBefore = Number(receiver.wallet || 0);
+
+      const updatedSender = await User.findOneAndUpdate(
+        {
+          _id: sender._id,
+          status: "Active",
+          wallet: { $gte: amount },
+        },
+        {
+          $inc: { wallet: -amount },
+        },
+        {
+          new: true,
+          session,
+        }
+      );
+
+      if (!updatedSender) {
+        throw new Error("INSUFFICIENT_BALANCE");
+      }
+
+      const updatedReceiver = await User.findOneAndUpdate(
+        {
+          _id: receiver._id,
+          status: "Active",
+        },
+        {
+          $inc: { wallet: amount },
+        },
+        {
+          new: true,
+          session,
+        }
+      );
+
+      if (!updatedReceiver) {
+        throw new Error("RECEIVER_NOT_FOUND");
+      }
+
+      await WalletTransaction.create(
+        [
+          {
+            userId: sender._id,
+            type: "Debit",
+            service: "Wallet",
+            amount,
+            balanceBefore: senderBalanceBefore,
+            balanceAfter: updatedSender.wallet,
+            remark: `Money transferred to ${receiver.name} (${receiver.mobile})`,
+            referenceId: transferId,
+            performedBy: sender._id,
+          },
+          {
+            userId: receiver._id,
+            type: "Credit",
+            service: "Wallet",
+            amount,
+            balanceBefore: receiverBalanceBefore,
+            balanceAfter: updatedReceiver.wallet,
+            remark: `Money received from ${sender.name} (${sender.mobile})`,
+            referenceId: transferId,
+            performedBy: sender._id,
+          },
+        ],
+        { session }
+      );
+
+      result = {
+        wallet: Number(updatedSender.wallet),
+        transferId,
+        receiver: {
+          name: receiver.name,
+          mobile: receiver.mobile,
+        },
+        amount,
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Money transferred successfully",
+      ...result,
+    });
+
+  } catch (error) {
+    console.error("Wallet Transfer Error:", error);
+
+    const errors = {
+      SENDER_NOT_ACTIVE: [403, "Your account is not active"],
+      RECEIVER_NOT_FOUND: [404, "Receiver not found or account is inactive"],
+      SELF_TRANSFER: [400, "You cannot transfer money to yourself"],
+      INSUFFICIENT_BALANCE: [400, "Insufficient wallet balance"],
+    };
+
+    const [status, message] = errors[error.message] || [
+      500,
+      "Money transfer failed",
+    ];
+
+    return res.status(status).json({
+      success: false,
+      message,
+    });
+
+  } finally {
+    if (session) await session.endSession();
+  }
+};
+

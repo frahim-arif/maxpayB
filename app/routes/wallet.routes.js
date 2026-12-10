@@ -17,6 +17,21 @@ router.get(
 );
 
 
+
+
+/* USER MONEY TRANSFER */
+
+router.post(
+  "/transfer/verify",
+  verifyToken,
+  walletController.verifyTransferReceiver
+);
+
+router.post(
+  "/transfer",
+  verifyToken,
+  walletController.transferWalletMoney
+);
 router.get(
   "/balance",
   verifyToken,
