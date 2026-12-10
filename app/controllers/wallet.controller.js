@@ -493,7 +493,7 @@ exports.transferWalletMoney = async (req, res) => {
         throw new Error("RECEIVER_NOT_FOUND");
       }
 
-      await WalletTransaction.create(
+         await WalletTransaction.create(
         [
           {
             userId: sender._id,
@@ -518,7 +518,7 @@ exports.transferWalletMoney = async (req, res) => {
             performedBy: sender._id,
           },
         ],
-        { session }
+        { session, ordered: true }
       );
 
       result = {
