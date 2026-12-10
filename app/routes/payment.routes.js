@@ -18,6 +18,13 @@ router.get(
   paymentSettingController.getPublicPaymentSetting
 );
 
+
+/* USER: WALLET COMMISSION DETAILS */
+router.get(
+  "/wallet/commission-details",
+  verifyToken,
+  manualPaymentController.getWalletCommissionDetails
+);
 /* USER MANUAL QR PAYMENT */
 router.post(
   "/wallet/manual-order",

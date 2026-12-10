@@ -1,4 +1,3 @@
-
 const mongoose = require("mongoose");
 
 const WalletOrderSchema = new mongoose.Schema(
@@ -14,6 +13,31 @@ const WalletOrderSchema = new mongoose.Schema(
       type: Number,
       required: true,
       min: 1,
+    },
+
+    // Commission snapshot saved when request is created
+    commissionAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    commissionType: {
+      type: String,
+      enum: ["Flat", "Percent"],
+      default: "Percent",
+    },
+
+    commissionRate: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    totalCredit: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
 
     merchantOrderId: {

@@ -18,10 +18,44 @@ const validateAmount = (amount) => {
   );
 };
 
+/* USER: GET ACTIVE WALLET COMMISSION DETAILS */
+exports.getWalletCommissionDetails = async (req, res) => {
+  try {
+    const rule = await Commission.findOne({
+      service: "Wallet",
+      operator: "All",
+      status: "Active",
+    }).lean();
+
+    if (!rule) {
+      return res.json({
+        success: true,
+        commissionType: "Percent",
+        retailerCommission: 0,
+      });
+    }
+
+    return res.json({
+      success: true,
+      commissionType: rule.commissionType,
+      retailerCommission: Number(rule.retailerCommission || 0),
+    });
+  } catch (error) {
+    console.error("Wallet Commission Details Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch wallet commission details",
+    });
+  }
+};
+
+
 /* USER: CREATE MANUAL QR REQUEST */
 exports.createManualOrder = async (req, res) => {
   try {
     const amount = Number(req.body.amount);
+
     const paymentReference = String(
       req.body.paymentReference || ""
     ).trim();
@@ -49,9 +83,44 @@ exports.createManualOrder = async (req, res) => {
       });
     }
 
+    // Read commission rule configured by admin
+    const commissionRule = await Commission.findOne({
+      service: "Wallet",
+      operator: "All",
+      status: "Active",
+    }).lean();
+
+    let commissionAmount = 0;
+    let commissionType = "Percent";
+    let commissionRate = 0;
+
+    if (commissionRule) {
+      commissionType = commissionRule.commissionType;
+      commissionRate = Number(
+        commissionRule.retailerCommission || 0
+      );
+
+      if (commissionType === "Percent") {
+        commissionAmount = Number(
+          ((amount * commissionRate) / 100).toFixed(2)
+        );
+      } else {
+        commissionAmount = Number(commissionRate.toFixed(2));
+      }
+    }
+
+    const totalCredit = Number(
+      (amount + commissionAmount).toFixed(2)
+    );
+
+    // Save commission snapshot with the payment request
     const order = await WalletOrder.create({
       userId: user._id,
       amount,
+      commissionAmount,
+      commissionType,
+      commissionRate,
+      totalCredit,
       merchantOrderId: `MANUAL-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`,
       paymentMethod: "ManualQR",
       paymentReference,
@@ -63,6 +132,11 @@ exports.createManualOrder = async (req, res) => {
       success: true,
       message: "Payment request submitted. Waiting for admin approval.",
       order,
+      breakdown: {
+        depositAmount: amount,
+        commissionAmount,
+        totalCredit,
+      },
     });
   } catch (error) {
     console.error("Create Manual Payment Error:", error);
@@ -164,40 +238,23 @@ exports.approveManualOrder = async (req, res) => {
         throw new Error("USER_NOT_FOUND");
       }
 
-      // Find active Wallet Deposit commission rule
-      const commissionRule = await Commission.findOne({
-        service: "Wallet",
-        operator: "All",
-        status: "Active",
-      }).session(session);
-
-      let commissionAmount = 0;
-
-      if (commissionRule) {
-        const rate = Number(
-          commissionRule.retailerCommission || 0
-        );
-
-        if (commissionRule.commissionType === "Percent") {
-          commissionAmount = Number(
-            ((Number(order.amount) * rate) / 100).toFixed(2)
-          );
-        } else {
-          commissionAmount = Number(rate.toFixed(2));
-        }
-      }
-
+      // Use the commission saved when the request was created.
+      // Do NOT calculate commission again from the current admin rule.
       const depositAmount = Number(order.amount);
+      const commissionAmount = Number(
+        Number(order.commissionAmount || 0).toFixed(2)
+      );
+
       const totalCredit = Number(
         (depositAmount + commissionAmount).toFixed(2)
       );
 
       const balanceBefore = Number(user.wallet || 0);
+
       const depositBalanceAfter = Number(
         (balanceBefore + depositAmount).toFixed(2)
       );
 
-      // Deposit + commission credited in one wallet update
       const updatedUser = await User.findByIdAndUpdate(
         user._id,
         {
@@ -215,7 +272,6 @@ exports.approveManualOrder = async (req, res) => {
         throw new Error("WALLET_UPDATE_FAILED");
       }
 
-      // First ledger entry: actual deposit
       const transactions = [
         {
           userId: user._id,
@@ -231,7 +287,6 @@ exports.approveManualOrder = async (req, res) => {
         },
       ];
 
-      // Second ledger entry: user deposit commission
       if (commissionAmount > 0) {
         transactions.push({
           userId: user._id,
@@ -261,6 +316,9 @@ exports.approveManualOrder = async (req, res) => {
         req.body.remark || "Payment verified"
       ).trim();
       order.creditedAt = new Date();
+
+      // Keep the final credited amount recorded on the order
+      order.totalCredit = totalCredit;
 
       await order.save({ session });
 
@@ -307,7 +365,6 @@ exports.approveManualOrder = async (req, res) => {
     await session.endSession();
   }
 };
-
 /* ADMIN: REJECT REQUEST */
 exports.rejectManualOrder = async (req, res) => {
   try {
