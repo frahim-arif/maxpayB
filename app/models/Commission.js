@@ -5,7 +5,7 @@ const CommissionSchema = new mongoose.Schema(
   {
     service: {
       type: String,
-      enum: ["Recharge", "BBPS", "DMT"],
+      enum: ["Recharge", "BBPS", "DMT", "Wallet"],
       required: true,
       default: "Recharge",
     },

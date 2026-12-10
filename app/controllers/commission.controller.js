@@ -23,7 +23,7 @@ exports.createCommission = async (req, res) => {
     }
 
     // Allowed values
-    const validServices = ["Recharge", "BBPS", "DMT"];
+    const validServices = ["Recharge", "BBPS", "DMT", "Wallet"];
     const validOperators = ["All", "Jio", "Airtel", "Vi", "BSNL"];
     const validTypes = ["Flat", "Percent"];
     const validStatuses = ["Active", "Inactive"];

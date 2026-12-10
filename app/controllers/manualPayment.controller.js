@@ -5,6 +5,7 @@ const crypto = require("crypto");
 const WalletOrder = require("../models/WalletOrder");
 const User = require("../models/User");
 const WalletTransaction = require("../models/WalletTransaction");
+const Commission = require("../models/Commission");
 
 const validateAmount = (amount) => {
   const value = Number(amount);
@@ -131,6 +132,7 @@ exports.getManualOrders = async (req, res) => {
   }
 };
 
+
 /* ADMIN: APPROVE REQUEST */
 exports.approveManualOrder = async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
@@ -162,13 +164,45 @@ exports.approveManualOrder = async (req, res) => {
         throw new Error("USER_NOT_FOUND");
       }
 
-      const balanceBefore = Number(user.wallet || 0);
+      // Find active Wallet Deposit commission rule
+      const commissionRule = await Commission.findOne({
+        service: "Wallet",
+        operator: "All",
+        status: "Active",
+      }).session(session);
 
+      let commissionAmount = 0;
+
+      if (commissionRule) {
+        const rate = Number(
+          commissionRule.retailerCommission || 0
+        );
+
+        if (commissionRule.commissionType === "Percent") {
+          commissionAmount = Number(
+            ((Number(order.amount) * rate) / 100).toFixed(2)
+          );
+        } else {
+          commissionAmount = Number(rate.toFixed(2));
+        }
+      }
+
+      const depositAmount = Number(order.amount);
+      const totalCredit = Number(
+        (depositAmount + commissionAmount).toFixed(2)
+      );
+
+      const balanceBefore = Number(user.wallet || 0);
+      const depositBalanceAfter = Number(
+        (balanceBefore + depositAmount).toFixed(2)
+      );
+
+      // Deposit + commission credited in one wallet update
       const updatedUser = await User.findByIdAndUpdate(
         user._id,
         {
           $inc: {
-            wallet: order.amount,
+            wallet: totalCredit,
           },
         },
         {
@@ -181,48 +215,82 @@ exports.approveManualOrder = async (req, res) => {
         throw new Error("WALLET_UPDATE_FAILED");
       }
 
-      const [transaction] = await WalletTransaction.create(
-        [
-          {
-            userId: user._id,
-            type: "Credit",
-            service: "Wallet",
-            amount: order.amount,
-            balanceBefore,
-            balanceAfter: updatedUser.wallet,
-            remark: `Manual QR payment approved (${order.merchantOrderId})`,
-            referenceId: order._id,
-           performedBy: req.user?.id || null,
-            idempotencyKey: `manualqr-${order._id}`,
-          },
-        ],
-        { session }
+      // First ledger entry: actual deposit
+      const transactions = [
+        {
+          userId: user._id,
+          type: "Credit",
+          service: "Wallet",
+          amount: depositAmount,
+          balanceBefore,
+          balanceAfter: depositBalanceAfter,
+          remark: `Manual QR deposit approved (${order.merchantOrderId})`,
+          referenceId: order._id,
+          performedBy: req.user?.id || null,
+          idempotencyKey: `manualqr-${order._id}`,
+        },
+      ];
+
+      // Second ledger entry: user deposit commission
+      if (commissionAmount > 0) {
+        transactions.push({
+          userId: user._id,
+          type: "Commission",
+          service: "Commission",
+          amount: commissionAmount,
+          balanceBefore: depositBalanceAfter,
+          balanceAfter: Number(updatedUser.wallet),
+          remark: `Wallet deposit commission (${order.merchantOrderId})`,
+          referenceId: order._id,
+          performedBy: req.user?.id || null,
+          idempotencyKey: `manualqr-commission-${order._id}`,
+        });
+      }
+
+      const createdTransactions = await WalletTransaction.create(
+        transactions,
+        {
+          session,
+          ordered: true,
+        }
       );
 
       order.status = "Success";
       order.reviewedBy = req.user?.id || null;
-      order.reviewRemark = String(req.body.remark || "Payment verified").trim();
+      order.reviewRemark = String(
+        req.body.remark || "Payment verified"
+      ).trim();
       order.creditedAt = new Date();
+
       await order.save({ session });
 
       result = {
         order,
-        wallet: updatedUser.wallet,
-        transaction,
+        wallet: Number(updatedUser.wallet),
+        depositAmount,
+        commissionAmount,
+        totalCredit,
+        transactions: createdTransactions,
       };
     });
 
     return res.json({
       success: true,
-      message: "Payment approved and wallet credited",
+      message:
+        result.commissionAmount > 0
+          ? "Payment approved, deposit and commission credited"
+          : "Payment approved and wallet credited",
       ...result,
     });
   } catch (error) {
     console.error("Approve Manual Order Error:", error);
 
     const status =
-      error.message === "ORDER_NOT_PENDING" ? 409 :
-      error.message === "USER_NOT_FOUND" ? 404 : 500;
+      error.message === "ORDER_NOT_PENDING"
+        ? 409
+        : error.message === "USER_NOT_FOUND"
+        ? 404
+        : 500;
 
     const message =
       error.message === "ORDER_NOT_PENDING"
