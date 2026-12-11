@@ -16,9 +16,10 @@ const adminController = require("../controllers/admin.controller");
 const paymentSettingController = require("../controllers/paymentSetting.controller");
 const manualPaymentController = require("../controllers/manualPayment.controller");
 
-// Separate middleware for admin QR image upload
+// Admin QR image upload
 const qrUpload = require("../middleware/qrUpload.middleware");
 
+// Authentication middleware
 const {
   verifyToken,
   verifyAdmin,
@@ -26,14 +27,19 @@ const {
 
 /* ======================================
    ADMIN LOGIN
-   Public Route
+   PUBLIC ROUTE
 ====================================== */
 
 router.post("/login", async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    if (!email || !password) {
+    if (
+      typeof email !== "string" ||
+      !email.trim() ||
+      typeof password !== "string" ||
+      !password
+    ) {
       return res.status(400).json({
         success: false,
         message: "Email and password are required",
@@ -106,7 +112,6 @@ router.post("/login", async (req, res) => {
         status: admin.status,
       },
     });
-
   } catch (error) {
     console.error("Admin Login Error:", error);
 
@@ -119,24 +124,28 @@ router.post("/login", async (req, res) => {
 
 /* ======================================
    PROTECT ALL ROUTES BELOW
+   ADMIN AUTHENTICATION REQUIRED
 ====================================== */
 
-// router.use(verifyToken, verifyAdmin);
+router.use(verifyToken, verifyAdmin);
 
 /* ======================================
    MANUAL QR PAYMENT REQUESTS
 ====================================== */
 
+// Get all manual payment orders
 router.get(
   "/wallet/manual-orders",
   manualPaymentController.getManualOrders
 );
 
+// Approve manual payment
 router.patch(
   "/wallet/manual-orders/:id/approve",
   manualPaymentController.approveManualOrder
 );
 
+// Reject manual payment
 router.patch(
   "/wallet/manual-orders/:id/reject",
   manualPaymentController.rejectManualOrder
@@ -260,7 +269,6 @@ router.get("/stats", async (req, res) => {
         totalRevenue,
       },
     });
-
   } catch (error) {
     console.error("Admin Stats Error:", error);
 
@@ -285,7 +293,6 @@ router.get("/users", async (req, res) => {
       success: true,
       users,
     });
-
   } catch (error) {
     console.error("Get Users Error:", error);
 
@@ -341,7 +348,6 @@ router.get("/user/:id/details", async (req, res) => {
       walletTransactions,
       recharges,
     });
-
   } catch (error) {
     console.error("Customer Details Error:", error);
 
@@ -403,7 +409,6 @@ router.patch("/user/:id/status", async (req, res) => {
       } successfully`,
       user,
     });
-
   } catch (error) {
     console.error("Customer Status Error:", error);
 
@@ -419,7 +424,7 @@ router.patch("/user/:id/status", async (req, res) => {
 ====================================== */
 
 router.post("/user/:id/wallet", async (req, res) => {
-  const session = await mongoose.startSession();
+  let session;
 
   try {
     const { id } = req.params;
@@ -460,7 +465,10 @@ router.post("/user/:id/wallet", async (req, res) => {
       });
     }
 
-    if (typeof remark !== "string" || !remark.trim()) {
+    if (
+      typeof remark !== "string" ||
+      !remark.trim()
+    ) {
       return res.status(400).json({
         success: false,
         message: "Please enter a wallet adjustment reason",
@@ -473,6 +481,8 @@ router.post("/user/:id/wallet", async (req, res) => {
         message: "Admin authentication required",
       });
     }
+
+    session = await mongoose.startSession();
 
     let result;
 
@@ -512,7 +522,9 @@ router.post("/user/:id/wallet", async (req, res) => {
         {
           $inc: {
             wallet:
-              type === "Credit" ? walletAmount : -walletAmount,
+              type === "Credit"
+                ? walletAmount
+                : -walletAmount,
           },
         },
         {
@@ -560,7 +572,6 @@ router.post("/user/:id/wallet", async (req, res) => {
       user: result.user,
       transaction: result.transaction,
     });
-
   } catch (error) {
     console.error("Admin Wallet Adjustment Error:", error);
 
@@ -568,9 +579,10 @@ router.post("/user/:id/wallet", async (req, res) => {
       success: false,
       message: error.message || "Wallet adjustment failed",
     });
-
   } finally {
-    await session.endSession();
+    if (session) {
+      await session.endSession();
+    }
   }
 });
 
@@ -611,7 +623,6 @@ router.delete("/user/:id", async (req, res) => {
       success: true,
       message: "User Deleted",
     });
-
   } catch (error) {
     console.error("Delete User Error:", error);
 
@@ -636,7 +647,6 @@ router.get("/recharges", async (req, res) => {
       success: true,
       recharges,
     });
-
   } catch (error) {
     console.error("Admin Recharges Error:", error);
 
@@ -661,7 +671,6 @@ router.get("/dmt", async (req, res) => {
       success: true,
       transactions,
     });
-
   } catch (error) {
     console.error("Admin DMT Error:", error);
 
@@ -686,7 +695,6 @@ router.get("/bbps", async (req, res) => {
       success: true,
       transactions,
     });
-
   } catch (error) {
     console.error("Admin BBPS Error:", error);
 
@@ -711,7 +719,6 @@ router.get("/wallet", async (req, res) => {
       success: true,
       history,
     });
-
   } catch (error) {
     console.error("Admin Wallet Error:", error);
 
@@ -724,12 +731,24 @@ router.get("/wallet", async (req, res) => {
 
 /* ======================================
    RESET ADMIN PASSWORD
-   Protected Admin Route
 ====================================== */
 
 router.post(
   "/reset-password",
   adminController.resetAdminPassword
 );
+
+/* ======================================
+   UPDATE ADMIN PROFILE
+====================================== */
+
+router.put(
+  "/profile",
+  adminController.updateAdminProfile
+);
+
+/* ======================================
+   EXPORT ROUTER
+====================================== */
 
 module.exports = router;

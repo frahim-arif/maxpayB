@@ -157,3 +157,26 @@ exports.getCommissions = async (req, res) => {
     });
   }
 };
+// GET ACTIVE RETAILER COMMISSION RULES FOR USER WALLET
+exports.getRetailerCommissionRules = async (req, res) => {
+  try {
+    const commissions = await Commission.find({
+      status: "Active",
+    })
+      .select("service operator commissionType retailerCommission status")
+      .sort({ service: 1, operator: 1 });
+
+    return res.status(200).json({
+      success: true,
+      total: commissions.length,
+      commissions,
+    });
+  } catch (error) {
+    console.error("Get Retailer Commission Rules Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch retailer commission rules",
+    });
+  }
+};
