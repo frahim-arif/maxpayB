@@ -201,15 +201,15 @@ exports.createRecharge = async (req, res) => {
   providerAmount,
   retailerAmount,
   ownerAmount,
-  total: retailerAmount + ownerAmount,
+  total: Number((retailerAmount + ownerAmount).toFixed(2)),
 });
         // Safety validation
-        if (
-          retailerAmount + ownerAmount > providerAmount ||
-          providerAmount < 0 ||
-          retailerAmount < 0 ||
-          ownerAmount < 0
-        ) {
+       if (
+  roundMoney(retailerAmount + ownerAmount) > roundMoney(providerAmount) ||
+  providerAmount < 0 ||
+  retailerAmount < 0 ||
+  ownerAmount < 0
+) {
           throw new Error("Invalid commission configuration");
         }
 
