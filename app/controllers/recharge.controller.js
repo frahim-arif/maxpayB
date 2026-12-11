@@ -191,6 +191,18 @@ exports.createRecharge = async (req, res) => {
           commissionRule.ownerCommission
         );
 
+
+        console.log("COMMISSION DEBUG:", {
+  operator,
+  commissionType: commissionRule.commissionType,
+  providerRate: commissionRule.providerCommission,
+  retailerRate: commissionRule.retailerCommission,
+  ownerRate: commissionRule.ownerCommission,
+  providerAmount,
+  retailerAmount,
+  ownerAmount,
+  total: retailerAmount + ownerAmount,
+});
         // Safety validation
         if (
           retailerAmount + ownerAmount > providerAmount ||
