@@ -10,22 +10,35 @@ const {
   verifyAdmin,
 } = require("../middleware/auth.middleware");
 
+// Existing middleware: user payment screenshots
 const upload = require("../middleware/upload.middleware");
 
-/* PUBLIC QR DETAILS */
+// Separate middleware: Admin QR image upload
+const qrUpload = require("../middleware/paymentQrUpload.middleware");
+
+/* ======================================
+   PUBLIC QR DETAILS
+====================================== */
+
 router.get(
   "/wallet/qr-details",
   paymentSettingController.getPublicPaymentSetting
 );
 
+/* ======================================
+   USER: WALLET COMMISSION DETAILS
+====================================== */
 
-/* USER: WALLET COMMISSION DETAILS */
 router.get(
   "/wallet/commission-details",
   verifyToken,
   manualPaymentController.getWalletCommissionDetails
 );
-/* USER MANUAL QR PAYMENT */
+
+/* ======================================
+   USER: MANUAL QR PAYMENT
+====================================== */
+
 router.post(
   "/wallet/manual-order",
   verifyToken,
@@ -33,14 +46,49 @@ router.post(
   manualPaymentController.createManualOrder
 );
 
-/* USER PAYMENT HISTORY */
+/* ======================================
+   USER: PAYMENT HISTORY
+====================================== */
+
 router.get(
   "/wallet/my-orders",
   verifyToken,
   manualPaymentController.getMyManualOrders
 );
 
-/* ADMIN: ALL MANUAL PAYMENT REQUESTS */
+/* ======================================
+   ADMIN: PAYMENT SETTINGS
+====================================== */
+
+// Get payment settings
+router.get(
+  "/admin/payment-settings",
+  verifyToken,
+  verifyAdmin,
+  paymentSettingController.getAdminPaymentSetting
+);
+
+// Update UPI ID, Payee Name and Active Status
+router.put(
+  "/admin/payment-settings",
+  verifyToken,
+  verifyAdmin,
+  paymentSettingController.updateAdminPaymentSetting
+);
+
+// Upload / Replace QR Image
+router.post(
+  "/admin/payment-settings/qr",
+  verifyToken,
+  verifyAdmin,
+  qrUpload.single("qrImage"),
+  paymentSettingController.uploadPaymentQR
+);
+
+/* ======================================
+   ADMIN: ALL MANUAL PAYMENT REQUESTS
+====================================== */
+
 router.get(
   "/admin/manual-orders",
   verifyToken,
@@ -48,7 +96,10 @@ router.get(
   manualPaymentController.getManualOrders
 );
 
-/* ADMIN: APPROVE PAYMENT */
+/* ======================================
+   ADMIN: APPROVE PAYMENT
+====================================== */
+
 router.post(
   "/admin/manual-orders/:id/approve",
   verifyToken,
@@ -56,7 +107,10 @@ router.post(
   manualPaymentController.approveManualOrder
 );
 
-/* ADMIN: REJECT PAYMENT */
+/* ======================================
+   ADMIN: REJECT PAYMENT
+====================================== */
+
 router.post(
   "/admin/manual-orders/:id/reject",
   verifyToken,
@@ -64,7 +118,10 @@ router.post(
   manualPaymentController.rejectManualOrder
 );
 
-/* DISABLE DEMO PAYMENT */
+/* ======================================
+   DISABLE DEMO PAYMENT
+====================================== */
+
 router.post("/wallet/demo-add", (req, res) => {
   return res.status(410).json({
     success: false,
