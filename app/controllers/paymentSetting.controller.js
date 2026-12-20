@@ -1,7 +1,6 @@
 
 const PaymentSetting = require("../models/PaymentSetting");
-const fs = require("fs");
-const path = require("path");
+const cloudinary = require("../config/cloudinary");
 
 /* ======================================
    GET ADMIN PAYMENT SETTINGS
@@ -16,6 +15,7 @@ exports.getAdminPaymentSetting = async (req, res) => {
         upiId: "",
         payeeName: "",
         qrImage: "",
+        qrImagePublicId: "",
         isActive: true,
       });
     }
@@ -24,6 +24,7 @@ exports.getAdminPaymentSetting = async (req, res) => {
       success: true,
       setting,
     });
+
   } catch (error) {
     console.error("Get Payment Setting Error:", error);
 
@@ -57,19 +58,25 @@ exports.updateAdminPaymentSetting = async (req, res) => {
     }
 
     if (isActive !== undefined) {
-      if (isActive !== true && isActive !== false) {
+      const activeValue =
+        isActive === true || isActive === "true";
+
+      const inactiveValue =
+        isActive === false || isActive === "false";
+
+      if (!activeValue && !inactiveValue) {
         return res.status(400).json({
           success: false,
           message: "isActive must be true or false",
         });
       }
 
-      setting.isActive = isActive;
+      setting.isActive = activeValue;
     }
 
     if (req.user?.id) {
-  setting.updatedBy = req.user.id;
-}
+      setting.updatedBy = req.user.id;
+    }
 
     await setting.save();
 
@@ -78,6 +85,7 @@ exports.updateAdminPaymentSetting = async (req, res) => {
       message: "Payment settings updated successfully",
       setting,
     });
+
   } catch (error) {
     console.error("Update Payment Setting Error:", error);
 
@@ -93,6 +101,8 @@ exports.updateAdminPaymentSetting = async (req, res) => {
 ====================================== */
 
 exports.uploadPaymentQR = async (req, res) => {
+  let uploadedPublicId = "";
+
   try {
     if (!req.file) {
       return res.status(400).json({
@@ -107,32 +117,55 @@ exports.uploadPaymentQR = async (req, res) => {
       setting = new PaymentSetting();
     }
 
-    const oldImage = setting.qrImage;
+    const oldPublicId = setting.qrImagePublicId || "";
 
-    setting.qrImage = `/uploads/payment-qr/${req.file.filename}`;
+    // Upload image directly to Cloudinary
+    const uploadResult = await new Promise(
+      (resolve, reject) => {
+        const stream = cloudinary.uploader.upload_stream(
+          {
+            folder: "maxpay/payment-qr",
+            resource_type: "image",
+          },
+          (error, result) => {
+            if (error) {
+              return reject(error);
+            }
+
+            resolve(result);
+          }
+        );
+
+        stream.end(req.file.buffer);
+      }
+    );
+
+    uploadedPublicId = uploadResult.public_id;
+
+    // Save permanent Cloudinary URL in MongoDB
+    setting.qrImage = uploadResult.secure_url;
+    setting.qrImagePublicId = uploadResult.public_id;
+
     if (req.user?.id) {
-  setting.updatedBy = req.user.id;
-}
+      setting.updatedBy = req.user.id;
+    }
 
     await setting.save();
 
-    // Delete previous locally stored QR after successful save.
+    // Delete old Cloudinary image after successful DB save
     if (
-      oldImage &&
-      oldImage.startsWith("/uploads/payment-qr/")
+      oldPublicId &&
+      oldPublicId !== uploadedPublicId
     ) {
-      const oldPath = path.join(
-        __dirname,
-        "../../",
-        oldImage.replace(/^\/+/, "")
-      );
-
-      if (oldPath !== req.file.path) {
-        fs.promises.unlink(oldPath).catch((error) => {
-          if (error.code !== "ENOENT") {
-            console.error("Old QR cleanup error:", error);
-          }
+      try {
+        await cloudinary.uploader.destroy(oldPublicId, {
+          resource_type: "image",
         });
+      } catch (deleteError) {
+        console.error(
+          "Old QR deletion error:",
+          deleteError.message
+        );
       }
     }
 
@@ -141,12 +174,19 @@ exports.uploadPaymentQR = async (req, res) => {
       message: "QR image uploaded successfully",
       setting,
     });
+
   } catch (error) {
     console.error("Upload Payment QR Error:", error);
 
-    // Remove newly uploaded file if saving failed.
-    if (req.file?.path) {
-      fs.promises.unlink(req.file.path).catch(() => {});
+    // Clean up newly uploaded image if DB save failed
+    if (uploadedPublicId) {
+      try {
+        await cloudinary.uploader.destroy(uploadedPublicId, {
+          resource_type: "image",
+        });
+      } catch (cleanupError) {
+        console.error("QR cleanup error:", cleanupError.message);
+      }
     }
 
     return res.status(500).json({
@@ -177,6 +217,7 @@ exports.getPublicPaymentSetting = async (req, res) => {
       success: true,
       setting,
     });
+
   } catch (error) {
     console.error("Public Payment Setting Error:", error);
 
